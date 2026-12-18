@@ -11,7 +11,8 @@ namespace AlpUDF;
 /// </summary>
 sealed class PageView : ScrollableControl
 {
-    RichTextBox? _src;
+    DocBoxes? _boxes;
+    PageRects _rects;
     UdfDocument _doc = new();
     readonly List<int> _starts = new();
     readonly Dictionary<int, Metafile> _cache = new();
@@ -38,25 +39,10 @@ sealed class PageView : ScrollableControl
 
     Native.RECT PageTw => new() { Left = 0, Top = 0, Right = (int)(_doc.PageWidthPt * 20), Bottom = (int)(_doc.PageHeightPt * 20) };
 
-    Native.RECT TextTw
+    public void SetDocument(DocBoxes boxes)
     {
-        get
-        {
-            var p = PageTw;
-            return new Native.RECT
-            {
-                Left = (int)(_doc.MarginL * 20),
-                Top = (int)(_doc.MarginT * 20),
-                Right = p.Right - (int)(_doc.MarginR * 20),
-                Bottom = p.Bottom - (int)(Math.Max(_doc.MarginB, 20) * 20),
-            };
-        }
-    }
-
-    public void SetDocument(RichTextBox src, UdfDocument doc)
-    {
-        _src = src;
-        _doc = doc;
+        _boxes = boxes;
+        _doc = boxes.Doc;
         ClearCache();
         _starts.Clear();
         _lastPage = -1;
@@ -68,7 +54,7 @@ sealed class PageView : ScrollableControl
 
     public void Clear()
     {
-        _src = null;
+        _boxes = null;
         ClearCache();
         _starts.Clear();
         Relayout();
@@ -83,19 +69,19 @@ sealed class PageView : ScrollableControl
 
     void Paginate()
     {
-        if (_src is null) return;
-        IntPtr h = _src.Handle;
+        if (_boxes is null) return;
+        IntPtr h = _boxes.Body.Handle;
         int len = Native.TextLength(h);
         IntPtr dc = Native.GetDC(IntPtr.Zero);
         try
         {
-            int cp = 0;
-            var rc = TextTw;
             var page = PageTw;
+            _rects = PageRects.Compute(_boxes, dc, page.Right, page.Bottom);
+            int cp = 0;
             while (_starts.Count < 5000)
             {
                 _starts.Add(cp);
-                int next = Native.FormatRange(h, dc, dc, rc, page, cp, -1, render: false);
+                int next = Native.FormatRange(h, dc, dc, _rects.Body, page, cp, -1, render: false);
                 if (next <= cp || next >= len) break;
                 cp = next;
             }
@@ -110,9 +96,9 @@ sealed class PageView : ScrollableControl
     Metafile? GetPage(int i)
     {
         if (_cache.TryGetValue(i, out var mf)) return mf;
-        if (_src is null || i < 0 || i >= _starts.Count) return null;
+        if (_boxes is null || i < 0 || i >= _starts.Count) return null;
 
-        IntPtr h = _src.Handle;
+        IntPtr h = _boxes.Body.Handle;
         IntPtr refDc = Native.GetDC(IntPtr.Zero);
         try
         {
@@ -123,15 +109,22 @@ sealed class PageView : ScrollableControl
             mf = new Metafile(refDc, frame, MetafileFrameUnit.Pixel, EmfType.EmfOnly);
             using (var g = Graphics.FromImage(mf))
             {
+                if (_rects.Number is { } nr)
+                {
+                    var r = new RectangleF(nr.Left * dx / 1440f, nr.Top * dy / 1440f, (nr.Right - nr.Left) * dx / 1440f, (nr.Bottom - nr.Top) * dy / 1440f);
+                    PageNumber.Draw(g, r, i + 1, _starts.Count, 9f * dy / 72f, GraphicsUnit.Pixel);
+                }
                 IntPtr dc = g.GetHdc();
                 try
                 {
+                    PageRects.DrawRegion(_boxes.Head, dc, refDc, _rects.Head, page);
+                    PageRects.DrawRegion(_boxes.Foot, dc, refDc, _rects.Foot, page);
                     int end = i + 1 < _starts.Count ? _starts[i + 1] : -1;
-                    Native.FormatRange(h, dc, refDc, TextTw, page, _starts[i], end, render: true);
+                    Native.FormatRange(h, dc, refDc, _rects.Body, page, _starts[i], end, render: true);
+                    Native.FormatRangeDone(h);
                 }
                 finally { g.ReleaseHdc(dc); }
             }
-            Native.FormatRangeDone(h);
         }
         finally { Native.ReleaseDC(IntPtr.Zero, refDc); }
 
@@ -286,5 +279,16 @@ sealed class PageView : ScrollableControl
     {
         if (disposing) ClearCache();
         base.Dispose(disposing);
+    }
+}
+
+static class PageNumber
+{
+    public static void Draw(Graphics g, RectangleF r, int page, int total, float fontSize, GraphicsUnit unit)
+    {
+        using var f = new Font("Times New Roman", fontSize, unit);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Far };
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        g.DrawString($"{page} / {total}", f, Brushes.Black, r, sf);
     }
 }

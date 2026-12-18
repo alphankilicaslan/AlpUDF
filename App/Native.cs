@@ -32,6 +32,7 @@ static class Native
     public const int EM_SETRECT = 0x00B3;
     public const int EM_FORMATRANGE = 0x0439;
     public const int EM_GETTEXTLENGTHEX = 0x045F;
+    public const int EM_SETEDITSTYLE = 0x04CC, SES_HIDEGRIDLINES = 0x00020000;
     public const int LOGPIXELSX = 88, LOGPIXELSY = 90;
     public const int PHYSICALWIDTH = 110, PHYSICALHEIGHT = 111, PHYSICALOFFSETX = 112, PHYSICALOFFSETY = 113;
 
@@ -55,13 +56,19 @@ static class Native
 
     /// <summary>EM_FORMATRANGE: render=false ise sadece olcer. Sonraki sayfanin baslangic karakterini dondurur.</summary>
     public static int FormatRange(IntPtr rtb, IntPtr hdc, IntPtr target, RECT rcTw, RECT pageTw, int cpMin, int cpMax, bool render)
+        => FormatRange(rtb, hdc, target, rcTw, pageTw, cpMin, cpMax, render, out _);
+
+    /// <summary>usedBottom: RichEdit'in fiilen kullandigi alanin alt kenari (twip).</summary>
+    public static int FormatRange(IntPtr rtb, IntPtr hdc, IntPtr target, RECT rcTw, RECT pageTw, int cpMin, int cpMax, bool render, out int usedBottom)
     {
         var fr = new FORMATRANGE
         {
             hdc = hdc, hdcTarget = target, rc = rcTw, rcPage = pageTw,
             chrg = new CHARRANGE { cpMin = cpMin, cpMax = cpMax },
         };
-        return (int)SendMessage(rtb, EM_FORMATRANGE, render ? (IntPtr)1 : IntPtr.Zero, ref fr);
+        int r = (int)SendMessage(rtb, EM_FORMATRANGE, render ? (IntPtr)1 : IntPtr.Zero, ref fr);
+        usedBottom = fr.rc.Bottom;
+        return r;
     }
 
     public static void FormatRangeDone(IntPtr rtb) => SendMessage(rtb, EM_FORMATRANGE, IntPtr.Zero, IntPtr.Zero);

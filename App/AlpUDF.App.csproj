@@ -11,7 +11,7 @@
     <Product>AlpUDF</Product>
     <Company>Alphan KÄ±lÄ±Ã§aslan</Company>
     <Description>AlpUDF - HÄ±zlÄ± UDF (UYAP) belge gÃ¶rÃ¼ntÃ¼leyici</Description>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <ApplicationIcon>..\Assets\AlpUDF.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
@@ -31,6 +31,10 @@
     <PublishSingleFile>true</PublishSingleFile>
     <DebugType>none</DebugType>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="9.0.23" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\..\AlpEcosystem\Shared\AlpCommon.cs" Link="Shared\AlpCommon.cs" />

@@ -9,7 +9,17 @@ namespace AlpUDF;
 /// <summary>UDF belgesinin RTF'e donusturulmus hali + sayfa bilgisi.</summary>
 public sealed class UdfDocument
 {
+    /// <summary>Akis gorunumu: ust bilgi + govde + alt bilgi tek belgede.</summary>
     public string Rtf = "";
+    /// <summary>Sayfa gorunumu / yazdirma: yalnizca govde; ust/alt bilgi her sayfaya ayrica cizilir.</summary>
+    public string BodyRtf = "";
+    public string? HeaderRtf, FooterRtf;
+    public bool PageNumbers;
+    public double HeaderOffsetPt = 20, FooterOffsetPt = 20;
+    /// <summary>documentproperties.xml: UYAP dogrulama kodu (varsa).</summary>
+    public string? VerifyCode;
+    /// <summary>sign.sgn (CMS/PKCS#7) ham baytlari (varsa).</summary>
+    public byte[]? SignatureData;
     public double PageWidthPt = 595.3, PageHeightPt = 841.9, MarginL = 42.5, MarginR = 42.5, MarginT = 42.5, MarginB = 28.3;
     public bool Signed, Landscape;
     public string? Error;
@@ -35,7 +45,7 @@ public static class UdfReader
         catch (Exception ex)
         {
             doc.Error = ex.Message;
-            doc.Rtf = TextRtf("UDF açılamadı", ex.Message, error: true);
+            doc.Rtf = doc.BodyRtf = TextRtf("UDF açılamadı", ex.Message, error: true);
         }
         return doc;
     }
@@ -52,6 +62,29 @@ public static class UdfReader
         Converter.AppendText(sb, detail);
         sb.Append("\\par}");
         return sb.ToString();
+    }
+
+    static byte[] ReadEntry(ZipArchiveEntry e)
+    {
+        var b = new byte[e.Length];
+        using var s = e.Open();
+        s.ReadExactly(b);
+        return b;
+    }
+
+    /// <summary>Java properties XML: &lt;entry key="uyapdogrulamakodu"&gt;KOD&lt;/entry&gt;</summary>
+    static string? ReadVerifyCode(byte[] xml)
+    {
+        var st = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
+        using var r = XmlReader.Create(new MemoryStream(xml), st);
+        while (r.Read())
+            if (r.NodeType == XmlNodeType.Element && r.Name == "entry" &&
+                string.Equals(r.GetAttribute("key"), "uyapdogrulamakodu", StringComparison.OrdinalIgnoreCase))
+            {
+                var v = r.ReadElementContentAsString().Trim();
+                return v.Length > 0 ? v : null;
+            }
+        return null;
     }
 
     static byte[] ReadContentXml(string path, UdfDocument doc)
@@ -71,7 +104,15 @@ public static class UdfReader
             foreach (var e in zip.Entries)
             {
                 if (e.FullName.Equals("content.xml", StringComparison.OrdinalIgnoreCase)) content = e;
-                else if (e.Name.Equals("sign.sgn", StringComparison.OrdinalIgnoreCase)) doc.Signed = true;
+                else if (e.Name.Equals("sign.sgn", StringComparison.OrdinalIgnoreCase))
+                {
+                    doc.Signed = true;
+                    if (e.Length is > 0 and < 4 * 1024 * 1024) doc.SignatureData = ReadEntry(e);
+                }
+                else if (e.Name.Equals("documentproperties.xml", StringComparison.OrdinalIgnoreCase) && e.Length < 1024 * 1024)
+                {
+                    try { doc.VerifyCode = ReadVerifyCode(ReadEntry(e)); } catch { }
+                }
             }
             if (content is null) throw new InvalidDataException("Arşivde content.xml bulunamadı.");
             if (content.Length > MaxBytes) throw new InvalidDataException("İçerik çok büyük.");
@@ -128,7 +169,7 @@ internal sealed class Converter
         _textWidthTw = Math.Max(2000, (_doc.PageWidthPt - _doc.MarginL - _doc.MarginR) * 20);
         _cur = _body;
         Pass2();
-        _doc.Rtf = Assemble();
+        Assemble();
     }
 
     // ───────────────────────── Gecis 1: metin, sayfa, stiller ─────────────────────────
@@ -171,6 +212,8 @@ internal sealed class Converter
                 _doc.MarginR = D(a, "rightMargin", _doc.MarginR);
                 _doc.MarginT = D(a, "topMargin", _doc.MarginT);
                 _doc.MarginB = D(a, "bottomMargin", _doc.MarginB);
+                _doc.HeaderOffsetPt = D(a, "headerFOffset", 20);
+                _doc.FooterOffsetPt = D(a, "footerFOffset", 20);
                 if (D(a, "paperOrientation", 1) == 0) { _doc.PageWidthPt = 841.9; _doc.PageHeightPt = 595.3; _doc.Landscape = true; } // yatay A4
             }
             r.Skip();
@@ -228,7 +271,10 @@ internal sealed class Converter
                     break;
                 case "table": Table(r); break;
                 case "header": Region(r, _head); break;
-                case "footer": Region(r, _foot); break;
+                case "footer":
+                    if (r.GetAttribute("pageNumber-spec") is { Length: > 0 }) _doc.PageNumbers = true;
+                    Region(r, _foot);
+                    break;
                 default: r.Skip(); break;
             }
         }
@@ -642,27 +688,41 @@ internal sealed class Converter
         }
     }
 
-    string Assemble()
+    void Assemble()
     {
         if (_fonts.Count == 0) FontIndex("Times New Roman");
-        var o = new StringBuilder(_body.Length + _head.Length + _foot.Length + 1024);
-        o.Append("{\\rtf1\\ansi\\ansicpg1254\\deff0\\uc1\\deflang1055{\\fonttbl");
+        var h = new StringBuilder(1024);
+        h.Append("{\\rtf1\\ansi\\ansicpg1254\\deff0\\uc1\\deflang1055{\\fonttbl");
         for (int i = 0; i < _fonts.Count; i++)
         {
-            o.Append("{\\f").Append(i).Append("\\fnil\\fcharset162 ");
-            foreach (char c in _fonts[i]) if (c != ';' && c != '{' && c != '}' && c != '\\') o.Append(c);
-            o.Append(";}");
+            h.Append("{\\f").Append(i).Append("\\fnil\\fcharset162 ");
+            foreach (char c in _fonts[i]) if (c != ';' && c != '{' && c != '}' && c != '\\') h.Append(c);
+            h.Append(";}");
         }
-        o.Append("}{\\colortbl ;");
+        h.Append("}{\\colortbl ;");
         foreach (int c in _colors)
-            o.Append("\\red").Append((c >> 16) & 255).Append("\\green").Append((c >> 8) & 255).Append("\\blue").Append(c & 255).Append(';');
-        o.Append("}\\viewkind4\r\n");
+            h.Append("\\red").Append((c >> 16) & 255).Append("\\green").Append((c >> 8) & 255).Append("\\blue").Append(c & 255).Append(';');
+        h.Append("}\\viewkind4\r\n");
+        string header = h.ToString();
+
+        // Son paragraf isaretini ("\\par") birakmak gereksiz bos satir olusturur; alt/ust bilgide kirp.
+        static string Trim(StringBuilder sb)
+        {
+            var t = sb.ToString().TrimEnd();
+            return t.EndsWith("\\par", StringComparison.Ordinal) ? t[..^4] : t;
+        }
 
         const string rule = "\\pard\\plain\\fs8\\brdrb\\brdrs\\brdrw10\\brsp20 \\par\r\n";
+        var o = new StringBuilder(_body.Length + _head.Length + _foot.Length + header.Length * 4);
+        o.Append(header);
         if (_head.Length > 0) o.Append(_head).Append(rule);
         o.Append(_body);
         if (_foot.Length > 0) o.Append(rule).Append(_foot);
         o.Append("\\pard\\par}");
-        return o.ToString();
+        _doc.Rtf = o.ToString();
+
+        _doc.BodyRtf = header + _body + "\\pard\\par}";
+        _doc.HeaderRtf = _head.Length > 0 ? header + Trim(_head) + "}" : null;
+        _doc.FooterRtf = _foot.Length > 0 ? header + Trim(_foot) + "}" : null;
     }
 }

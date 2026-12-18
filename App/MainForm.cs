@@ -31,11 +31,14 @@ sealed class MainForm : Form
     readonly ToolTip _tips = new() { InitialDelay = 400 };
     readonly Panel _top, _status, _content;
     readonly FlowBox _rtb;
+    readonly RichTextBox _bodyBox, _headBox, _footBox;   // gizli: sayfalama/yazdirma kaynaklari
+    DocBoxes? _boxes;
+    List<Signer>? _signers;
     readonly PageView _pages;
     readonly Panel _welcome;
     readonly ToolButton _bPrev, _bNext, _bPage, _bFlow, _bZoomOut, _bZoomIn, _bFit, _bPrint, _bPdf, _bMore;
     readonly Label _zoomLbl, _statusLeft, _statusRight;
-    readonly LinkLabel _assocLink;
+    readonly LinkLabel _assocLink, _signLink;
     readonly TextBox _find;
 
     readonly Task<UdfDocument>? _load;
@@ -148,7 +151,12 @@ sealed class MainForm : Form
             Text = "UDF dosyalarını çift tıkla açmak için varsayılan yap",
         };
         _assocLink.LinkClicked += (_, _) => MakeDefault();
-        _status.Controls.AddRange(new Control[] { _statusLeft, _statusRight, _assocLink });
+        _signLink = new LinkLabel
+        {
+            AutoSize = true, Top = 5, Visible = false, LinkColor = Color.FromArgb(21, 128, 61), LinkBehavior = LinkBehavior.HoverUnderline,
+        };
+        _signLink.LinkClicked += (_, _) => ShowSignatures();
+        _status.Controls.AddRange(new Control[] { _statusLeft, _statusRight, _assocLink, _signLink });
         _status.Resize += (_, _) => LayoutStatus();
 
         // ── Icerik ──
@@ -161,8 +169,10 @@ sealed class MainForm : Form
         };
         _rtb.BackColor = Color.White;
         _pages = new PageView { Dock = DockStyle.Fill, Visible = false, AllowDrop = true };
+        RichTextBox Hidden() => new() { Visible = false, ReadOnly = true, BackColor = Color.White, BorderStyle = BorderStyle.None, DetectUrls = false, WordWrap = true };
+        _bodyBox = Hidden(); _headBox = Hidden(); _footBox = Hidden();
         _welcome = BuildWelcome();
-        _content.Controls.AddRange(new Control[] { _pages, _rtb, _welcome });
+        _content.Controls.AddRange(new Control[] { _pages, _rtb, _welcome, _bodyBox, _headBox, _footBox });
 
         Controls.Add(_content);
         Controls.Add(_status);
@@ -201,7 +211,8 @@ sealed class MainForm : Form
             {
                 try
                 {
-                    Printing.ExportPdf(_rtb, _doc ?? new UdfDocument(), DocTitle, _pdfOut);
+                    EnsurePaged();
+                    Printing.ExportPdf(_boxes!, DocTitle, _pdfOut, _pages.PageCount);
                     T("pdf yazildi");
                 }
                 catch (Exception ex) { T("pdf hatasi: " + ex.Message); }
@@ -250,8 +261,10 @@ sealed class MainForm : Form
     {
         int pad = (int)(10 * DeviceDpi / 96.0);
         _statusRight.Left = _status.ClientSize.Width - _statusRight.Width - pad;
-        _assocLink.Left = _statusRight.Left - _assocLink.Width - pad;
-        int right = _assocLink.Visible ? _assocLink.Left : _statusRight.Left;
+        int x = _statusRight.Left;
+        if (_signLink.Visible) { _signLink.Left = x - _signLink.Width - pad; x = _signLink.Left; }
+        if (_assocLink.Visible) { _assocLink.Left = x - _assocLink.Width - pad; x = _assocLink.Left; }
+        int right = x;
         _statusLeft.Width = Math.Max(80, right - _statusLeft.Left - pad);
     }
 
@@ -375,13 +388,29 @@ sealed class MainForm : Form
         _doc = doc;
         _path = path;
         _welcome.Visible = false;
-        try { _rtb.Rtf = doc.Rtf; }
+        // Kenarliksiz tablolarda RichEdit'in ekranda cizdigi soluk izgara cizgilerini gizle.
+        Native.SendMessage(_rtb.Handle, Native.EM_SETEDITSTYLE, (IntPtr)Native.SES_HIDEGRIDLINES, (IntPtr)Native.SES_HIDEGRIDLINES);
+        try
+        {
+            _rtb.Rtf = doc.Rtf;
+            _bodyBox.Rtf = doc.BodyRtf.Length > 0 ? doc.BodyRtf : doc.Rtf;
+            if (doc.HeaderRtf != null) _headBox.Rtf = doc.HeaderRtf;
+            if (doc.FooterRtf != null) _footBox.Rtf = doc.FooterRtf;
+        }
         catch (Exception ex)
         {
-            _rtb.Rtf = UdfReader.TextRtf("Belge görüntülenemedi", ex.Message, error: true);
+            _rtb.Rtf = _bodyBox.Rtf = UdfReader.TextRtf("Belge görüntülenemedi", ex.Message, error: true);
+            doc.HeaderRtf = doc.FooterRtf = null;
         }
-        _ = _rtb.Handle;   // sayfalama icin RichEdit penceresi gerekli (gizliyken de)
+        _ = _bodyBox.Handle; _ = _headBox.Handle; _ = _footBox.Handle;   // gizliyken de RichEdit penceresi gerekli
+        _boxes = new DocBoxes
+        {
+            Body = _bodyBox, Doc = doc,
+            Head = doc.HeaderRtf != null ? _headBox : null,
+            Foot = doc.FooterRtf != null ? _footBox : null,
+        };
         _pages.Clear();
+        LoadSignatures(doc);
         if (doc.Error is null && !Headless) { _cfg.AddRecent(path); _cfg.Save(); }
 
         Text = Path.GetFileName(path) + " — " + AppInfo.Name;
@@ -399,7 +428,7 @@ sealed class MainForm : Form
         int caret = _rtb.SelectionStart;
         if (page)
         {
-            if (_pages.PageCount == 0) _pages.SetDocument(_rtb, _doc);
+            EnsurePaged();
             _pages.SetZoom(_zoom);
             _pages.Visible = true;
             _pages.BringToFront();
@@ -442,7 +471,6 @@ sealed class MainForm : Form
             parts.Add($"Sayfa {cur} / {_pages.PageCount}");
         }
         else parts.Add("Akış görünümü: metni seçip kopyalayabilirsiniz");
-        if (_doc.Signed) parts.Add("e-imza dosyası içeriyor");
         if (_path != null) parts.Add(Path.GetFileName(_path));
         _statusLeft.Text = string.Join("   •   ", parts);
     }
@@ -501,7 +529,8 @@ sealed class MainForm : Form
         if (_doc is null) return;
         try
         {
-            using var pd = Printing.CreateDocument(_rtb, _doc, DocTitle);
+            EnsurePaged();
+            using var pd = Printing.CreateDocument(_boxes!, DocTitle, _pages.PageCount);
             int max = _pages.PageCount > 0 ? _pages.PageCount : 9999;
             pd.PrinterSettings.MinimumPage = 1;
             pd.PrinterSettings.MaximumPage = max;
@@ -536,7 +565,8 @@ sealed class MainForm : Form
             UseWaitCursor = true;
             _statusLeft.Text = "PDF oluşturuluyor…";
             _status.Update();
-            Printing.ExportPdf(_rtb, _doc, DocTitle, dlg.FileName);
+            EnsurePaged();
+            Printing.ExportPdf(_boxes!, DocTitle, dlg.FileName, _pages.PageCount);
             _statusLeft.Text = "PDF kaydedildi: " + dlg.FileName;
             Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{dlg.FileName}\"") { UseShellExecute = true });
         }
@@ -561,6 +591,7 @@ sealed class MainForm : Form
             {
                 if (_path != null) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_path}\"") { UseShellExecute = true });
             });
+            _moreMenu.Items.Add("e-İmza ve doğrulama bilgisi", null, (_, _) => ShowSignatures());
             _moreMenu.Items.Add(new ToolStripSeparator());
             _moreMenu.Items.Add("Varsayılan UDF uygulaması yap", null, (_, _) => MakeDefault());
             _moreMenu.Items.Add("Güncellemeleri denetle", null, async (_, _) =>
@@ -579,7 +610,88 @@ sealed class MainForm : Form
                     AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information));
         }
         _moreMenu.Items[0].Enabled = _moreMenu.Items[1].Enabled = _doc != null;
+        _moreMenu.Items[2].Enabled = _doc is { } d && (d.SignatureData != null || d.VerifyCode != null);
         _moreMenu.Show(_bMore, new Point(_bMore.Width, _bMore.Height), ToolStripDropDownDirection.BelowLeft);
+    }
+
+    void EnsurePaged()
+    {
+        if (_boxes != null && _pages.PageCount == 0) _pages.SetDocument(_boxes);
+    }
+
+    // ───────────────────────── e-Imza ─────────────────────────
+
+    async void LoadSignatures(UdfDocument doc)
+    {
+        _signers = null;
+        _signLink.Visible = false;
+        if (doc.SignatureData is null && doc.VerifyCode is null) { LayoutStatus(); return; }
+        List<Signer>? list = null;
+        if (doc.SignatureData != null)
+        {
+            try { list = await Task.Run(() => SignatureInfo.Parse(doc.SignatureData)); }
+            catch (Exception ex) { AlpLogger.Warn("SIGN", ex.Message); }
+        }
+        if (!ReferenceEquals(doc, _doc)) return;
+        _signers = list;
+        _signLink.Text = list is { Count: > 0 }
+            ? "e-İmza: " + string.Join(", ", list.Select(x => x.Name))
+            : doc.Signed ? "e-İmza (okunamadı)" : "Doğrulama kodu: " + doc.VerifyCode;
+        _signLink.Visible = true;
+        LayoutStatus();
+    }
+
+    void ShowSignatures()
+    {
+        if (_doc is null) return;
+        var sb = new System.Text.StringBuilder();
+        if (_signers is { Count: > 0 })
+        {
+            sb.AppendLine(_signers.Count == 1 ? "Belge 1 kişi tarafından e-imzalanmış:" : $"Belge {_signers.Count} kişi tarafından e-imzalanmış:");
+            sb.AppendLine();
+            foreach (var x in _signers)
+            {
+                sb.AppendLine("• " + x.Name);
+                if (x.SignedAt is { } t) sb.AppendLine($"    İmza zamanı: {t:dd.MM.yyyy HH:mm}");
+                sb.AppendLine("    Sertifika: " + x.Issuer);
+                sb.AppendLine($"    Geçerlilik: {x.ValidFrom:dd.MM.yyyy} – {x.ValidTo:dd.MM.yyyy}" +
+                              (x.SignedAt is { } st && (st < x.ValidFrom || st > x.ValidTo) ? "  (imza tarihinde geçersiz!)" : ""));
+                sb.AppendLine();
+            }
+        }
+        else if (_doc.Signed) sb.AppendLine("Belgede imza dosyası var ancak okunamadı.\r\n");
+        else sb.AppendLine("Belgede e-imza dosyası yok.\r\n");
+
+        if (_doc.VerifyCode != null)
+        {
+            sb.AppendLine("UYAP doğrulama kodu: " + _doc.VerifyCode);
+            sb.AppendLine();
+        }
+        sb.Append("Not: Bu bilgiler imza dosyasından okunur. Belgenin değiştirilmediğini kesin olarak doğrulamak için " +
+                  "doğrulama kodunu UYAP Vatandaş Portalı'ndaki evrak doğrulama ekranında kullanın.");
+
+        using var f = new Form
+        {
+            Text = "e-İmza ve Doğrulama — " + AppInfo.Name, StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(520, 380), MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
+            FormBorderStyle = FormBorderStyle.FixedDialog, Font = Font, AutoScaleMode = AutoScaleMode.Dpi, AutoScaleDimensions = new SizeF(96F, 96F),
+        };
+        var box = new TextBox
+        {
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = sb.ToString(),
+            Left = 12, Top = 12, Width = 496, Height = 310, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle,
+        };
+        var ok = new Button { Text = "Kapat", Width = 90, Height = 30, Left = 418, Top = 336, DialogResult = DialogResult.OK };
+        f.Controls.AddRange(new Control[] { box, ok });
+        if (_doc.VerifyCode != null)
+        {
+            var copy = new Button { Text = "Doğrulama kodunu kopyala", Width = 190, Height = 30, Left = 12, Top = 336 };
+            string code = _doc.VerifyCode;
+            copy.Click += (_, _) => { try { Clipboard.SetText(code); copy.Text = "Kopyalandı ✓"; } catch { } };
+            f.Controls.Add(copy);
+        }
+        f.AcceptButton = ok;
+        f.ShowDialog(this);
     }
 
     void CopyAll()
