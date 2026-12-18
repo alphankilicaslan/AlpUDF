@@ -402,6 +402,15 @@ internal sealed class Converter
 
     // ───────────────────────── Resim ─────────────────────────
 
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern uint GetEnhMetaFileBits(IntPtr h, uint size, byte[]? buf);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool DeleteEnhMetaFile(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+
+    /// <summary>
+    /// UDF resmi (PNG/JPEG/GIF/BMP) -> EMF -> RTF \emfblip. RichEdit PNG/JPEG blip'lerini cizmez,
+    /// EMF'i ise hem ekranda hem yazdirma/PDF'te dogru cizer.
+    /// </summary>
     void Image(StringBuilder sb, Dictionary<string, string> a)
     {
         if (!a.TryGetValue("imageData", out var b64) || b64.Length == 0) return;
@@ -409,29 +418,44 @@ internal sealed class Converter
         try { data = Convert.FromBase64String(b64); }
         catch (FormatException) { return; }
 
-        if (!Sniff(data, out bool png, out int wpx, out int hpx))
+        byte[] emf;
+        int wpx, hpx;
+        try
         {
+            using var ms = new MemoryStream(data);
+            using var img = System.Drawing.Image.FromStream(ms);
+            wpx = img.Width; hpx = img.Height;
+            if (wpx <= 0 || hpx <= 0) return;
+            IntPtr refDc = GetDC(IntPtr.Zero);
             try
             {
-                using var ms = new MemoryStream(data);
-                using var img = System.Drawing.Image.FromStream(ms);
-                using var o = new MemoryStream();
-                img.Save(o, ImageFormat.Png);
-                data = o.ToArray();
-                wpx = img.Width; hpx = img.Height; png = true;
+                using var mf = new Metafile(refDc, new System.Drawing.RectangleF(0, 0, wpx, hpx), MetafileFrameUnit.Pixel, EmfType.EmfOnly);
+                using (var g = System.Drawing.Graphics.FromImage(mf))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(img, new System.Drawing.Rectangle(0, 0, wpx, hpx));
+                }
+                IntPtr h = mf.GetHenhmetafile();
+                try
+                {
+                    uint n = GetEnhMetaFileBits(h, 0, null);
+                    emf = new byte[n];
+                    GetEnhMetaFileBits(h, n, emf);
+                }
+                finally { DeleteEnhMetaFile(h); }
             }
-            catch { return; }
+            finally { ReleaseDC(IntPtr.Zero, refDc); }
         }
-        if (wpx <= 0 || hpx <= 0) return;
+        catch { return; }
 
         double wtw = wpx * 15.0, htw = hpx * 15.0;   // 96 dpi: 1 px = 15 twip
         if (wtw > _textWidthTw) { htw *= _textWidthTw / wtw; wtw = _textWidthTw; }
 
-        sb.Append("{\\pict").Append(png ? "\\pngblip" : "\\jpegblip")
-          .Append("\\picw").Append(wpx).Append("\\pich").Append(hpx)
+        sb.Append("{\\pict\\emfblip")
+          .Append("\\picw").Append((int)(wtw * 2540 / 1440)).Append("\\pich").Append((int)(htw * 2540 / 1440))
           .Append("\\picwgoal").Append((int)wtw).Append("\\pichgoal").Append((int)htw).Append(' ');
-        sb.EnsureCapacity(sb.Length + data.Length * 2 + 8);
-        foreach (byte x in data) sb.Append(HexDigits[x >> 4]).Append(HexDigits[x & 15]);
+        sb.EnsureCapacity(sb.Length + emf.Length * 2 + 8);
+        foreach (byte x in emf) sb.Append(HexDigits[x >> 4]).Append(HexDigits[x & 15]);
         sb.Append('}');
     }
 

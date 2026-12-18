@@ -11,7 +11,7 @@
     <Product>AlpUDF</Product>
     <Company>Alphan KÄ±lÄ±Ã§aslan</Company>
     <Description>AlpUDF - HÄ±zlÄ± UDF (UYAP) belge gÃ¶rÃ¼ntÃ¼leyici</Description>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <ApplicationIcon>..\Assets\AlpUDF.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
