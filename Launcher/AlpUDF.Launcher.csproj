@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    AlpUDF.exe = baslatici. .NET Framework 4.8 ile derlenir (Windows 10/11'de hazir gelir, kurulum gerektirmez).
+    Icinde asil uygulama (AlpUDF.App.exe, .NET 9, ReadyToRun) gomulu durur.
+    .NET 9 Desktop Runtime yoksa yonetici izni ve kurulum ekrani olmadan kullanici klasorune indirir.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>AlpUDF</AssemblyName>
+    <RootNamespace>AlpUDF.Launcher</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Version>1.0.0</Version>
+    <Product>AlpUDF</Product>
+    <Company>Alphan Kılıçaslan</Company>
+    <Description>AlpUDF - Hızlı UDF (UYAP) belge görüntüleyici</Description>
+    <ApplicationIcon>..\Assets\AlpUDF.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <DebugType>none</DebugType>
+    <AppPayload Condition="'$(AppPayload)' == ''"></AppPayload>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(AppPayload)' != ''">
+    <EmbeddedResource Include="$(AppPayload)" LogicalName="AlpUDF.App.exe" />
+  </ItemGroup>
+
+</Project>
